@@ -2,10 +2,17 @@ import os
 import gradio as gr
 from transformers import pipeline
 from dotenv import load_dotenv
-from groq import Groq
+from groq import Groq, RateLimitError, APIConnectionError
 
 load_dotenv()
 groq_client = Groq(api_key=os.environ["GROQ_API_KEY"])
+
+# [한도 대비] 모델마다 사용 한도가 따로라서, 한도가 차면 다음 모델로 넘어감
+MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+
+# [토큰 절약] 처방전은 (작물, 상태)에만 달라지므로 한 번 받은 처방전은 저장해서 재사용
+advice_cache = {}
+total_tokens = 0  # 서버를 켠 뒤 쓴 토큰 수
 
 # 1. 모델 불러오기
 clip = pipeline("zero-shot-image-classification", model="openai/clip-vit-large-patch14")
@@ -35,7 +42,43 @@ STATES = {
     "rotten fruit on a plant": "🍅 열매가 썩었어요",
 }
 
-# 2. 진단 함수: 사진 경로를 받아서 결과 글을 돌려줌
+# 2-1. 당근박사에게 처방전 받기: (처방전, 이번에 쓴 토큰 수) 를 돌려줌
+def ask_doctor(crop_name, state_name):
+    global total_tokens
+    key = (crop_name, state_name)
+
+    # [토큰 절약] 같은 작물 + 상태 조합이면 저장된 처방전 재사용 → 토큰 0
+    if key in advice_cache:
+        return advice_cache[key], 0
+
+    prompt = f"""작물: {crop_name}
+상태: {state_name}
+상태가 건강하면 원인 대신 지금처럼 키우는 관리 팁을 알려줘."""
+
+    for model in MODELS:
+        try:
+            response = groq_client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                reasoning_effort="low",  # [토큰 절약] 생각을 짧게 → 토큰 약 20~60% 절약
+            )
+            answer = response.choices[0].message.content.strip()
+            used = response.usage.total_tokens
+            total_tokens += used
+            advice_cache[key] = answer
+            return answer, used
+        except RateLimitError:
+            print(f"(⚠️ {model} 사용 한도 초과 → 다른 모델로 시도)")
+        except APIConnectionError:
+            return "허허, 인터넷 연결이 끊겼구먼. 연결을 확인하고 다시 와 주게나 🥕", 0
+
+    return "허허, 오늘은 진료 손님이 너무 많아 쉬어야겠구먼(사용 한도 초과). 내일 다시 오게나 🥕", 0
+
+
+# 2-2. 진단 함수: 사진 경로를 받아서 결과 글을 돌려줌
 def diagnose(image_path):
     if image_path is None:
         return None, None, "사진을 올려주세요."
@@ -64,21 +107,17 @@ def diagnose(image_path):
     text += f"- 작물: **{crop_name}** ({crop['score'] * 100:.1f}%)\n"
     text += f"- 상태: **{state_name}** ({state['score'] * 100:.1f}%)\n"
 
-    # ③ Groq 관리 가이드
-    prompt = f"""작물: {crop_name}
-상태: {state_name}
-상태가 건강하면 원인 대신 지금처럼 키우는 관리 팁을 알려줘."""
-
-    response = groq_client.chat.completions.create(
-        model="openai/gpt-oss-20b",
-        messages=[
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": prompt},
-        ],
-    )
+    # ③ 당근박사의 처방전 (Groq)
+    answer, used = ask_doctor(crop_name, state_name)
     # 물결표(~)가 Markdown 취소선으로 바뀌지 않게 \~ 로 바꾸기
-    answer = response.choices[0].message.content.replace("~", "\\~")
+    answer = answer.replace("~", "\\~")
     text += "\n### 🥕 당근박사의 처방전\n" + answer
+
+    # [토큰 사용량 표시]
+    if used == 0:
+        text += f"\n\n---\n🪙 저장된 처방전을 다시 썼어요 (토큰 0) · 누적 {total_tokens:,}토큰"
+    else:
+        text += f"\n\n---\n🪙 이번 처방 {used:,}토큰 · 누적 {total_tokens:,}토큰"
     return crop_chart, state_chart, text
 
 

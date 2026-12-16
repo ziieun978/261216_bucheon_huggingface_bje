@@ -1,6 +1,7 @@
 # ===== 자동 생성 =====
 __pycache__/
 .gradio/
+.vscode/
 # ===== 민감 정보 =====
 .env
 .env.*

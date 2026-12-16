@@ -115,9 +115,9 @@ def diagnose(image_path):
 
     # [토큰 사용량 표시]
     if used == 0:
-        text += f"\n\n---\n🪙 저장된 처방전을 다시 썼어요 (토큰 0) · 누적 {total_tokens:,}토큰"
+        text += f"\n\n---\n💰 저장된 처방전을 다시 썼어요 (토큰 0) · 누적 {total_tokens:,}토큰"
     else:
-        text += f"\n\n---\n🪙 이번 처방 {used:,}토큰 · 누적 {total_tokens:,}토큰"
+        text += f"\n\n---\n💰 이번 처방 {used:,}토큰 · 누적 {total_tokens:,}토큰"
     return crop_chart, state_chart, text
 
 
